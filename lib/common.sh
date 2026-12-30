@@ -235,10 +235,64 @@ password_forget() {
 
 # ---- login --------------------------------------------------------------------
 
+# Role and profile for the next login. Empty LOGIN_ROLE: use the role saved for the
+# environment (role_arn in ~/.saml2aws); if none is saved and Okta offers several, saml2aws
+# shows a menu. Empty LOGIN_PROFILE: the AWS CLI profile has the environment's name.
+LOGIN_ROLE=${SAMLLOGIN_ROLE:-}
+LOGIN_PROFILE=${SAMLLOGIN_PROFILE:-}
+
+login_profile() { printf '%s' "${LOGIN_PROFILE:-$1}"; }
+
+# resolve_role ENV ROLE: ROLE as an ARN. A bare role name uses the account of the role saved
+# for ENV, or of the last sign-in to ENV. Prints nothing if the account is unknown.
+resolve_role() {
+  local env=$1 role=$2 account
+  [[ -z $role || $role == arn:* ]] && { printf '%s' "$role"; return; }
+  account=$(ini_get "$env" role_arn | cut -d: -f5)
+  [[ -n $account ]] || account=$(aws configure get x_principal_arn --profile "$env" 2>/dev/null | cut -d: -f5)
+  [[ -n $account ]] && printf 'arn:aws:iam::%s:role/%s' "$account" "$role"
+  return 0
+}
+
+# without_saved_role ENV: point SAML_CONFIG at a private copy with ENV's role_arn cleared,
+# so saml2aws offers its role menu again. The copy is removed when the script exits.
+without_saved_role() {
+  local tmp
+  tmp=$(mktemp "${TMPDIR:-/tmp}/saml2aws.XXXXXX") && chmod 600 "$tmp" && cp "$SAML_CONFIG" "$tmp"
+  # shellcheck disable=SC2064  # expand now: the trap must remove this file
+  trap "rm -f '$tmp'" EXIT
+  SAML_CONFIG=$tmp remember_role "$1" ""
+  SAML_CONFIG_REAL=$SAML_CONFIG SAML_CONFIG=$tmp
+}
+
+# role_of_session PROFILE: the IAM role ARN behind the profile's current session.
+role_of_session() {
+  local arn
+  arn=$(aws sts get-caller-identity --profile "$1" --region "$REGION" --no-cli-pager \
+    --query Arn --output text 2>/dev/null) || return 0
+  # arn:aws:sts::ACCOUNT:assumed-role/NAME/SESSION -> arn:aws:iam::ACCOUNT:role/NAME
+  [[ $arn =~ ^arn:([^:]+):sts::([0-9]+):assumed-role/([^/]+)/ ]] &&
+    printf 'arn:%s:iam::%s:role/%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+  return 0
+}
+
+# remember_role ENV ARN (uses $SAML_CONFIG): make ARN the role awslogin uses for ENV from now on (empty: ask each time).
+remember_role() {
+  local env=$1 arn=$2 tmp
+  tmp=$(mktemp "$SAML_CONFIG.XXXXXX")
+  awk -v sec="[$env]" -v val="$arn" '
+    { line = $0; sub(/\r$/, "", line); t = line; gsub(/^[ \t]+|[ \t]+$/, "", t) }
+    t ~ /^\[/ { insec = (t == sec) }
+    insec && t ~ /^role_arn[ \t]*=/ { print "role_arn                = " val; next }
+    { print }' "$SAML_CONFIG" >"$tmp" && chmod 600 "$tmp" && mv "$tmp" "$SAML_CONFIG"
+}
+
 saml_login() {
+  local role=()
+  [[ -n $LOGIN_ROLE ]] && role=(--role "$LOGIN_ROLE")
   SAML2AWS_PASSWORD=$2 SAML2AWS_OKTA_DISABLE_SESSIONS=true saml2aws login --skip-prompt \
-    --config "$SAML_CONFIG" --idp-account "$1" --profile "$1" \
-    --username "$(ini_get "$1" username)" >&2
+    --config "$SAML_CONFIG" --idp-account "$1" --profile "$(login_profile "$1")" \
+    --username "$(ini_get "$1" username)" "${role[@]}" >&2
 }
 
 # login ENV: sign in with the saved password, asking (and saving) only when needed.
@@ -261,5 +315,5 @@ login() {
     saml_login "$env" "$password" || die "Sign-in to $env failed again."
   fi
   [[ $password == "$saved" ]] || password_save "$env" "$password"
-  aws sts get-caller-identity --profile "$env" --region "$REGION" --no-cli-pager >/dev/null
+  aws sts get-caller-identity --profile "$(login_profile "$env")" --region "$REGION" --no-cli-pager >/dev/null
 }
