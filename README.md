@@ -73,6 +73,23 @@ samllogin.sh prod                 # prints a database password; samllogin.sh pro
 samllogin.sh --list               # saved database hostnames
 ```
 
+### Roles
+
+If Okta gives you more than one AWS role in an environment, saml2aws shows a role menu at
+sign-in. To skip the menu or pick a different role:
+
+```bash
+awslogin.sh --role FSS19-Deployers prod             # this sign-in only (a role name or a full ARN)
+awslogin.sh --role FSS19-Deployers --remember prod  # and use it by default for prod from now on
+awslogin.sh --choose-role prod                      # show the menu, even if a role is saved
+awslogin.sh --forget-role prod                      # clear the saved role
+awslogin.sh --role FSS19-Deployers --profile prod-deploy prod   # keep a second session side by side
+```
+
+A role name needs the account number from an earlier sign-in to that environment; use the
+full ARN the first time. The saved role is `role_arn` in `~/.saml2aws`. `samllogin.sh` uses
+the saved role, or `SAMLLOGIN_ROLE` if you set it.
+
 If your password changes, sign-in fails once and you're asked for the new one, which replaces
 the saved one.
 
@@ -83,6 +100,7 @@ the saved one.
 | Change an environment's Okta link or username | Delete its section from `~/.saml2aws`; you'll be asked again |
 | Fix a non-GSA username saved earlier | Nothing: it's refused on next use and you're asked for your GSA email |
 | Use another email domain | `export SAMLLOGIN_EMAIL_DOMAIN=example.gov` (empty allows any) |
+| Change the role an environment signs in with | `awslogin.sh --choose-role --remember <env>` |
 | Forget a saved password | `rm ~/.config/samllogin/passwords/<env>.dpapi` |
 | Never save passwords | `export SAMLLOGIN_NO_SAVE=1` |
 | Change a database hostname | Type a new one at the prompt (Enter keeps the saved or team one) |
